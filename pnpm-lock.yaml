@@ -43,8 +43,8 @@ importers:
         specifier: 4.41.1
         version: 4.41.1
       cron-parser:
-        specifier: 5.5.0
-        version: 5.5.0
+        specifier: 5.10.7
+        version: 5.10.7
       kleur:
         specifier: ^4.1.5
         version: 4.1.5
@@ -787,8 +787,8 @@ packages:
     resolution: {integrity: sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag==}
     engines: {node: '>=18'}
 
-  cron-parser@5.5.0:
-    resolution: {integrity: sha512-oML4lKUXxizYswqmxuOCpgFS8BNUJpIu6k/2HVHyaL8Ynnf3wdf9tkns0yRdJLSIjkJ+b0DXHMZEHGpMwjnPww==}
+  cron-parser@5.10.7:
+    resolution: {integrity: sha512-ST6Y7vq40qyah/5sGTKpj2DpABiRL9khy8xC+amICUXbwAWXzzzWs11wxyV/hG+SVQHMLyUKRxBZpqElsJo8+Q==}
     engines: {node: '>=18'}
 
   cross-spawn@7.0.6:
@@ -2281,7 +2281,7 @@ snapshots:
 
   content-type@2.1.0: {}
 
-  cron-parser@5.5.0:
+  cron-parser@5.10.7:
     dependencies:
       luxon: 3.7.2
 
