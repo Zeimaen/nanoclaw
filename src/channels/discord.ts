@@ -24,6 +24,10 @@ const DISCORD_DEFAULTS: ChannelDefaults = {
   mentions: 'platform',
 };
 
+// A card's own *Label:* at a line start, which Discord closes on that line,
+// stays. Otherwise a mark, with any backslashes before it to count.
+const LABEL_OR_MARK = /(?<=^|\n)\*(?![\s*])(?:\\[^\n]|[^\\*`\n])*?:\*(?!\*)|(\\*)([`[*_~])/g;
+
 /**
  * Discord renders card text as Markdown: `[text](url)` shows any text for a
  * link, `<@id>` shows another user's name and `||text||` hides text. A word
@@ -36,15 +40,15 @@ export function escapeDiscordCardText(card: string): string {
   const text = card.replace(/\r\n?/g, '\n').replace(/\f/g, '');
   // Code is already literal on Discord. Keep commands inside matched code
   // spans/fences byte-for-byte, and escape only the surrounding prose. Its
-  // backticks and [ get a backslash: Discord pairs a backtick, or ends a link,
+  // backticks, [ and * _ ~ get a backslash: Discord pairs them, or ends a link,
   // past code and across the blocks of one embed, which are escaped one by one.
   const escape = (prose: string) =>
     prose
       .replace(/\]\(/g, ']\u2060(')
       .replace(/</g, '<\u2060')
       .replace(/\|{2,}/g, (pipes) => pipes.split('').join('\u2060') + '\u2060')
-      .replace(/(\\*)([`[])/g, (match, slashes: string, mark: string) =>
-        slashes.length % 2 ? match : `${slashes}\\${mark}`,
+      .replace(LABEL_OR_MARK, (match: string, slashes?: string, mark?: string) =>
+        mark === undefined || slashes!.length % 2 ? match : `${slashes}\\${mark}`,
       );
   let result = '';
   let offset = 0;
@@ -124,58 +128,69 @@ export function unwrapForwards(adapter: ReturnType<typeof createDiscordAdapter>)
 }
 
 /**
- * Registers one Discord bot app under a registry key. `instance` is passed
- * through to the chat-sdk bridge so N separate bot applications can run side
- * by side (each gets its own registry/activeAdapters key, webhook route, and
- * state namespace — see chat-sdk-bridge.ts). The default instance stays
- * `undefined` so single-bot installs are unaffected (keyed by channelType).
- * `envPrefix` lets each instance read its own token/app-id/public-key trio
- * instead of colliding on the same three env vars.
+ * Discord keeps a message's buttons on an edit that sends no components, and
+ * the adapter sends none for a card without actions. So an edit of a message
+ * into such a card, like a resolved approval, also sends `components: []`.
+ * A card closed with no click (timed out, expired) has no other way to lose them.
  */
-function registerDiscordInstance(registryName: string, instance: string | undefined, envPrefix: string): void {
-  registerChannelAdapter(registryName, {
-    factory: () => {
-      const env = readEnvFile([`${envPrefix}BOT_TOKEN`, `${envPrefix}PUBLIC_KEY`, `${envPrefix}APPLICATION_ID`]);
-      const botToken = env[`${envPrefix}BOT_TOKEN`];
-      if (!botToken) return null;
-      const discordAdapter = createDiscordAdapter({
-        botToken,
-        publicKey: env[`${envPrefix}PUBLIC_KEY`],
-        applicationId: env[`${envPrefix}APPLICATION_ID`],
-      });
-      const edit = discordAdapter.editMessage.bind(discordAdapter);
-      discordAdapter.editMessage = async (...args) => {
-        const message = args[2];
-        const { CardTooLongError } = askQuestion as { CardTooLongError?: new (reason: string) => Error };
-        if (CardTooLongError && typeof message === 'object' && 'card' in message) {
-          const payload = cardToDiscordPayload(message.card);
-          if (payload.embeds.some((embed) => (embed.description?.length ?? 0) > 4096)) {
-            throw new CardTooLongError('the resolved card exceeds the Discord embed description limit');
-          }
-        }
-        return edit(...args);
-      };
-      unwrapForwards(discordAdapter);
-      return createChatSdkBridge({
-        adapter: discordAdapter,
-        concurrency: 'concurrent',
-        botToken,
-        instance,
-        extractReplyContext,
-        supportsThreads: true,
-        defaults: DISCORD_DEFAULTS,
-        // Discord rejects messages over 2000 chars; without this the bridge
-        // would let long agent replies fail instead of splitting them.
-        maxTextLength: 2000,
-        // A card is one embed, whose description Discord caps at 4,096. The
-        // limit counts the title and escaped text, and the embed adds only a
-        // blank line between blocks, so a longer card is refused, never cut.
-        // Spread, so an older core without these options still type-checks (and ignores them).
-        ...{ escapeCardText: escapeDiscordCardText, maxCardTextLength: 4000 },
-      });
-    },
-    defaults: DISCORD_DEFAULTS,
-  });
+export function clearButtonsOnCardEdits(adapter: ReturnType<typeof createDiscordAdapter>): void {
+  const a = adapter as unknown as {
+    discordFetch?: (path: string, method: string, body?: unknown) => Promise<Response>;
+  };
+  // An adapter version without this internal keeps its own behaviour.
+  if (typeof a.discordFetch !== 'function') return;
+  const discordFetch = a.discordFetch.bind(adapter);
+  a.discordFetch = (path, method, body) => {
+    const cardEdit =
+      method === 'PATCH' &&
+      /^\/channels\/[^/]+\/messages\/[^/]+$/.test(path) &&
+      typeof body === 'object' &&
+      body !== null &&
+      'embeds' in body &&
+      !('components' in body);
+    return discordFetch(path, method, cardEdit ? { ...body, components: [] } : body);
+  };
 }
 
-registerDiscordInstance('discord', undefined, 'DISCORD_');
+registerChannelAdapter('discord', {
+  factory: () => {
+    const env = readEnvFile(['DISCORD_BOT_TOKEN', 'DISCORD_PUBLIC_KEY', 'DISCORD_APPLICATION_ID']);
+    if (!env.DISCORD_BOT_TOKEN) return null;
+    const discordAdapter = createDiscordAdapter({
+      botToken: env.DISCORD_BOT_TOKEN,
+      publicKey: env.DISCORD_PUBLIC_KEY,
+      applicationId: env.DISCORD_APPLICATION_ID,
+    });
+    const edit = discordAdapter.editMessage.bind(discordAdapter);
+    discordAdapter.editMessage = async (...args) => {
+      const message = args[2];
+      const { CardTooLongError } = askQuestion as { CardTooLongError?: new (reason: string) => Error };
+      if (CardTooLongError && typeof message === 'object' && 'card' in message) {
+        const payload = cardToDiscordPayload(message.card);
+        if (payload.embeds.some((embed) => (embed.description?.length ?? 0) > 4096)) {
+          throw new CardTooLongError('the resolved card exceeds the Discord embed description limit');
+        }
+      }
+      return edit(...args);
+    };
+    unwrapForwards(discordAdapter);
+    clearButtonsOnCardEdits(discordAdapter);
+    return createChatSdkBridge({
+      adapter: discordAdapter,
+      concurrency: 'concurrent',
+      botToken: env.DISCORD_BOT_TOKEN,
+      extractReplyContext,
+      supportsThreads: true,
+      defaults: DISCORD_DEFAULTS,
+      // Discord rejects messages over 2000 chars; without this the bridge
+      // would let long agent replies fail instead of splitting them.
+      maxTextLength: 2000,
+      // A card is one embed, whose description Discord caps at 4,096. The
+      // limit counts the title and escaped text, and the embed adds only a
+      // blank line between blocks, so a longer card is refused, never cut.
+      // Spread, so an older core without these options still type-checks (and ignores them).
+      ...{ escapeCardText: escapeDiscordCardText, maxCardTextLength: 4000 },
+    });
+  },
+  defaults: DISCORD_DEFAULTS,
+});
